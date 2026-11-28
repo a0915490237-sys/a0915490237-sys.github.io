@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#143e3e">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="語塊複習">
+  <meta name="description" content="職場英語語塊與句子間隔複習（離線可用）">
+  <title>語塊複習</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icons/icon-180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-title">
+        <span class="logo-mark" aria-hidden="true">Aa</span>
+        <h1>語塊複習</h1>
+      </div>
+      <div class="topbar-meta">
+        <span id="due-badge" class="due-badge" hidden></span>
+      </div>
+    </header>
+    <main id="view" class="view"></main>
+    <nav class="tabbar" aria-label="主要分頁">
+      <button type="button" class="tab" data-tab="review" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 4h10a2 2 0 0 1 2 2v14l-7-3-7 3V6a2 2 0 0 1 2-2zm12 2h2a2 2 0 0 1 2 2v12.5a.5.5 0 0 1-.75.43L17 19V6z"/></svg>
+        複習
+      </button>
+      <button type="button" class="tab" data-tab="listen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 10v4h4l5 5V5L8 10H4zm13.5 2a3.5 3.5 0 0 0-2-3.16v6.32A3.5 3.5 0 0 0 17.5 12zM15 5.07v1.54A6.5 6.5 0 0 1 20.5 12 6.5 6.5 0 0 1 15 17.39v1.54A8 8 0 0 0 22 12a8 8 0 0 0-7-6.93z"/></svg>
+        聆聽
+      </button>
+      <button type="button" class="tab" data-tab="cards">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h16v3H4V5zm0 5.5h16v3H4v-3zM4 16h16v3H4v-3z"/></svg>
+        卡片
+      </button>
+      <button type="button" class="tab" data-tab="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10.3 3.3h3.4l.4 2.1a6.8 6.8 0 0 1 1.7.9l2-1 2.4 4.2-1.6 1.5c.1.5.2 1 .2 1.5s0 1-.2 1.5l1.6 1.5-2.4 4.2-2-1a6.8 6.8 0 0 1-1.7.9l-.4 2.1h-3.4l-.4-2.1a6.8 6.8 0 0 1-1.7-.9l-2 1-2.4-4.2 1.6-1.5A7 7 0 0 1 5.3 12c0-.5 0-1 .2-1.5L3.9 9l2.4-4.2 2 1a6.8 6.8 0 0 1 1.7-.9l.3-2.1zM12 9.5A2.5 2.5 0 1 0 12 14.5 2.5 2.5 0 0 0 12 9.5z"/></svg>
+        設定
+      </button>
+    </nav>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+  <script src="./app.js" defer></script>
+</body>
+</html>
