@@ -34,7 +34,7 @@
   function defaultSettings() {
     return {
       pauseSeconds: 4,
-      speechRate: 1,
+      speechRate: 0.9,
       enVoiceURI: '',
       zhVoiceURI: '',
       theme: 'system',
@@ -69,11 +69,13 @@
     listenStep: 0,
     listenTimer: null,
     listenIds: [],
+    voiceDiag: '',
   };
 
   let speakToken = 0;
-  let audioUnlocked = false;
   let wakeLock = null;
+  let lastSpeechError = '';
+  const retainedUtterances = [];
   let toastTimer = 0;
 
   /* ---------- dates (Asia/Taipei calendar) ---------- */
@@ -237,6 +239,42 @@
   }
 
   /* ---------- speech ---------- */
+  function markedChunks(text) {
+    const out = [];
+    const re = /\[\[([\s\S]+?)\]\]/g;
+    let m;
+    while ((m = re.exec(String(text || '')))) {
+      const piece = m[1].trim();
+      if (piece) out.push(piece);
+    }
+    return out;
+  }
+
+  /* Several chunks become one utterance; a period between them is a short pause. */
+  function joinWithPause(parts) {
+    const clean = parts.map((p) => String(p).trim()).filter(Boolean);
+    return clean.map((p, i) => {
+      if (i === clean.length - 1) return p;
+      return /[.!?…]$/.test(p) ? p : `${p}.`;
+    }).join(' ');
+  }
+
+  /* Seed cards store the full sentence in en and the chunk only inside [[ ]] in exEn. */
+  function chunkSpeechText(card) {
+    if (!card) return '';
+    const fromExample = markedChunks(card.exEn);
+    if (fromExample.length) return joinWithPause(fromExample);
+    const fromEn = markedChunks(card.en);
+    if (fromEn.length) return joinWithPause(fromEn);
+    return stripMarkup(card.en || '').trim();
+  }
+
+  function sentenceSpeechText(card) {
+    if (!card) return '';
+    const src = String(card.exEn || '').trim() ? card.exEn : (card.en || '');
+    return stripMarkup(src).trim();
+  }
+
   function getVoicesSafe() {
     try {
       return (window.speechSynthesis && speechSynthesis.getVoices()) || [];
@@ -245,33 +283,99 @@
     }
   }
 
+  function voiceRank(v) {
+    const blob = `${v && v.name ? v.name : ''} ${v && v.voiceURI ? v.voiceURI : ''}`.toLowerCase();
+    let score = 0;
+    if (blob.includes('premium')) score += 100;
+    if (blob.includes('enhanced') || blob.includes('進階')) score += 90;
+    if (blob.includes('siri')) score += 80;
+    if (/\bava\b/.test(blob)) score += 50;
+    if (/\bzoe\b/.test(blob)) score += 45;
+    if (/\bevan\b/.test(blob)) score += 40;
+    if (blob.includes('samantha')) score += 30;
+    return score;
+  }
+
+  function sortVoices(list) {
+    return list.slice().sort((a, b) => (
+      voiceRank(b) - voiceRank(a) || String(a.name || '').localeCompare(String(b.name || ''))
+    ));
+  }
+
   function pickVoice(lang) {
-    const voices = getVoicesSafe();
-    const wantURI = lang.startsWith('zh') ? state.settings.zhVoiceURI : state.settings.enVoiceURI;
+    const voices = getVoicesSafe().filter((v) => v && v.voiceURI);
+    const zh = String(lang || '').toLowerCase().startsWith('zh');
+    const wantURI = zh ? state.settings.zhVoiceURI : state.settings.enVoiceURI;
     if (wantURI) {
       const found = voices.find((v) => v.voiceURI === wantURI);
       if (found) return found;
     }
-    const prefs = lang.startsWith('zh')
+    const prefs = zh
       ? ['zh-tw', 'zh-hant', 'zh-hk', 'zh']
       : ['en-us', 'en-gb', 'en'];
     const norm = (v) => (v.lang || '').toLowerCase().replace('_', '-');
+    let pool = [];
     for (const p of prefs) {
-      const found = voices.find((v) => norm(v).startsWith(p));
-      if (found) return found;
+      pool = voices.filter((v) => norm(v).startsWith(p));
+      if (pool.length) break;
     }
-    return null;
+    if (!pool.length) return null;
+    return sortVoices(pool)[0];
   }
 
-  function unlockAudio() {
-    if (audioUnlocked || !window.speechSynthesis) return;
+  function speechRate() {
+    const n = Number(state.settings.speechRate);
+    if (!Number.isFinite(n) || n <= 0) return 0.9;
+    return Math.min(1.5, Math.max(0.5, n));
+  }
+
+  function resumeIfPaused() {
     try {
-      const u = new SpeechSynthesisUtterance(' ');
-      u.volume = 0;
+      if (window.speechSynthesis && speechSynthesis.paused && typeof speechSynthesis.resume === 'function') {
+        speechSynthesis.resume();
+      }
+    } catch { /* ignore */ }
+  }
+
+  /* No cancel() here: iOS drops an utterance spoken in the same turn as cancel(). */
+  function unlockAudio() {
+    resumeIfPaused();
+  }
+
+  function retainUtterance(u) {
+    retainedUtterances.push(u);
+    if (retainedUtterances.length > 30) retainedUtterances.shift();
+    const release = () => {
+      const i = retainedUtterances.indexOf(u);
+      if (i >= 0) retainedUtterances.splice(i, 1);
+    };
+    return release;
+  }
+
+  function speakNow(text, lang) {
+    const t = stripMarkup(text || '').trim();
+    if (!t || !window.speechSynthesis || typeof SpeechSynthesisUtterance !== 'function') return null;
+    resumeIfPaused();
+    const u = new SpeechSynthesisUtterance(t);
+    u.lang = String(lang || '').toLowerCase().startsWith('zh') ? 'zh-TW' : 'en-US';
+    u.rate = speechRate();
+    const voice = pickVoice(lang || u.lang);
+    if (voice) u.voice = voice;
+    const release = retainUtterance(u);
+    u.onend = release;
+    u.onerror = (ev) => {
+      lastSpeechError = (ev && ev.error) ? String(ev.error) : 'error';
+      release();
+    };
+    try {
       speechSynthesis.speak(u);
-      speechSynthesis.cancel();
-    } catch { /* iOS may still require the real utterance */ }
-    audioUnlocked = true;
+    } catch (err) {
+      lastSpeechError = err && err.message ? err.message : 'speak-threw';
+      release();
+      return null;
+    }
+    resumeIfPaused();
+    return u;
   }
 
   function cancelSpeech() {
@@ -285,29 +389,72 @@
 
   function speak(text, lang) {
     const token = speakToken;
-    const t = stripMarkup(text || '').trim();
     return new Promise((resolve) => {
-      if (!t || !window.speechSynthesis) {
-        resolve(token === speakToken);
+      const finish = () => resolve(token === speakToken);
+      const u = speakNow(text, lang);
+      if (!u) {
+        finish();
         return;
       }
-      const u = new SpeechSynthesisUtterance(t);
-      u.lang = lang.startsWith('zh') ? 'zh-TW' : 'en-US';
-      u.rate = Number(state.settings.speechRate) || 1;
-      const voice = pickVoice(lang);
-      if (voice) u.voice = voice;
-      const done = () => {
-        if (token !== speakToken) resolve(false);
-        else resolve(true);
+      const prevEnd = u.onend;
+      const prevErr = u.onerror;
+      u.onend = (ev) => {
+        if (typeof prevEnd === 'function') prevEnd(ev);
+        finish();
       };
-      u.onend = done;
-      u.onerror = done;
-      try {
-        speechSynthesis.speak(u);
-      } catch {
-        done();
-      }
+      u.onerror = (ev) => {
+        if (typeof prevErr === 'function') prevErr(ev);
+        finish();
+      };
     });
+  }
+
+  function voiceLabel(v, lang) {
+    if (!v) return `（無相符語音，僅 lang=${lang}）`;
+    return `${v.name || v.voiceURI || '（未命名）'} / ${v.lang || lang}`;
+  }
+
+  function formatVoiceDiag() {
+    const synth = window.speechSynthesis;
+    const voices = getVoicesSafe();
+    const en = pickVoice('en-US');
+    const zh = pickVoice('zh-TW');
+    return [
+      `speechSynthesis: ${synth ? 'yes' : 'no'}`,
+      `voices: ${voices.length}`,
+      `en: ${voiceLabel(en, 'en-US')}`,
+      `zh: ${voiceLabel(zh, 'zh-TW')}`,
+      `speaking: ${synth ? String(!!synth.speaking) : 'n/a'}`,
+      `paused: ${synth ? String(!!synth.paused) : 'n/a'}`,
+      `onerror: ${lastSpeechError || '(none)'}`,
+    ].join('\n');
+  }
+
+  function refreshVoiceDiag() {
+    if (!ui.voiceDiag) return;
+    ui.voiceDiag = formatVoiceDiag();
+    const el = document.getElementById('voice-diag');
+    if (el) el.textContent = ui.voiceDiag;
+  }
+
+  /* Both phrases are spoken synchronously inside the tap, before any await. */
+  function runVoiceTest() {
+    lastSpeechError = '';
+    const utterances = [
+      speakNow('Hello. This is a voice test.', 'en-US'),
+      speakNow('你好，這是語音測試。', 'zh-TW'),
+    ];
+    for (const u of utterances) {
+      if (!u) continue;
+      const prev = u.onerror;
+      u.onerror = (ev) => {
+        if (typeof prev === 'function') prev(ev);
+        refreshVoiceDiag();
+      };
+    }
+    ui.voiceDiag = formatVoiceDiag();
+    refreshVoiceDiag();
+    setTimeout(refreshVoiceDiag, 300);
   }
 
   function pauseWait(ms) {
@@ -355,14 +502,16 @@
   function buildListenSteps(card) {
     const pauseSec = Math.min(10, Math.max(3, Number(state.settings.pauseSeconds) || 4));
     const steps = [];
-    if (card.en) steps.push({ key: 'en', label: '英文語塊', lang: 'en-US', text: card.en });
+    const chunk = chunkSpeechText(card);
+    const sentence = sentenceSpeechText(card);
+    if (chunk) steps.push({ key: 'en', label: '英文語塊', lang: 'en-US', text: chunk });
     const pos = posSpoken(card.pos);
     if (pos) steps.push({ key: 'pos', label: '詞性', lang: 'zh-TW', text: pos });
     if (card.zh) steps.push({ key: 'zh', label: '中文意思', lang: 'zh-TW', text: card.zh });
-    if (card.exEn) steps.push({ key: 'exEn', label: '英文例句', lang: 'en-US', text: card.exEn });
+    if (sentence) steps.push({ key: 'exEn', label: '英文例句', lang: 'en-US', text: sentence });
     if (card.exZh) steps.push({ key: 'exZh', label: '中文例句', lang: 'zh-TW', text: card.exZh });
     steps.push({ key: 'pause', label: `暫停 ${pauseSec} 秒`, type: 'pause', ms: pauseSec * 1000 });
-    if (card.exEn) steps.push({ key: 'exEn2', label: '再讀一次英文例句', lang: 'en-US', text: card.exEn });
+    if (sentence) steps.push({ key: 'exEn2', label: '再讀一次英文例句', lang: 'en-US', text: sentence });
     return steps;
   }
 
@@ -618,7 +767,7 @@
       const l = (v.lang || '').toLowerCase().replace('_', '-');
       return kind === 'zh' ? l.startsWith('zh') : l.startsWith('en');
     });
-    const list = filtered.length ? filtered : voices;
+    const list = sortVoices(filtered.length ? filtered : voices);
     const opts = [`<option value="">自動（建議）</option>`]
       .concat(list.map((v) => {
         const sel = v.voiceURI === current ? ' selected' : '';
@@ -632,12 +781,12 @@
     const card = currentListenCard();
     const topics = uniqueTopics();
     const pause = Number(state.settings.pauseSeconds) || 4;
-    const rate = Number(state.settings.speechRate) || 1;
+    const rate = Number(state.settings.speechRate) || 0.9;
     const steps = card ? buildListenSteps(card) : [];
     const stepNow = steps[ui.listenStep];
     const iosNote = `
       <p class="hint-box">
-        <strong>iPhone 注意：</strong>螢幕鎖定或切換 App 後，系統會停止朗讀。聆聽時請保持螢幕開啟（可把「自動鎖定」調長）。若裝置支援，播放中會嘗試保持螢幕喚醒。第一次播放請點「播放」按鈕，系統才會允許出聲。
+        <strong>iPhone 注意：</strong>側邊的靜音開關會讓網頁語音沒有聲音。若完全沒聲音，請先把靜音開關撥到有聲並調高音量。螢幕鎖定或切換 App 後，系統會停止朗讀。聆聽時請保持螢幕開啟（可把「自動鎖定」調長）。第一次播放請點「播放」按鈕，系統才會允許出聲。
       </p>`;
     const cardHTML = card ? `
       <article class="card ${ui.listenPlaying ? 'speaking-pulse' : ''}">
@@ -846,8 +995,8 @@
         <input type="range" min="3" max="10" step="1" value="${Number(state.settings.pauseSeconds) || 4}" data-field="pauseSeconds">
       </div>
       <div class="field">
-        <label>語速：${Number(state.settings.speechRate || 1).toFixed(2)}×</label>
-        <input type="range" min="0.7" max="1.3" step="0.05" value="${Number(state.settings.speechRate) || 1}" data-field="speechRate">
+        <label>語速：${Number(state.settings.speechRate || 0.9).toFixed(2)}×</label>
+        <input type="range" min="0.7" max="1.3" step="0.05" value="${Number(state.settings.speechRate) || 0.9}" data-field="speechRate">
       </div>
       <div class="field">
         <label for="en-voice-s">英文語音</label>
@@ -857,6 +1006,14 @@
         <label for="zh-voice-s">中文語音</label>
         <select id="zh-voice-s" data-field="zhVoiceURI">${voiceOptionHTML('zh')}</select>
       </div>
+      <p class="hint-box">
+        <strong>更自然的英文語音：</strong>可在 iPhone 免費下載。到「設定」&gt;「輔助使用」&gt;「說出內容」&gt;「聲音」&gt;「英文」，下載例如 Ava 進階版 / Premium，再回到上面的英文語音選單選它。語速預設約 0.9。
+      </p>
+      <p class="hint-box">
+        <strong>靜音開關：</strong>iPhone 側邊的靜音開關會讓網頁語音沒有聲音。如果完全沒聲音，請先把靜音開關撥到有聲，並把音量調高。
+      </p>
+      <button type="button" class="btn" data-action="voice-test">語音測試</button>
+      <pre id="voice-diag" class="voice-diag">${escapeHtml(ui.voiceDiag || '尚未測試')}</pre>
       <hr class="sep">
       <h3>備份（重裝 App 前請先匯出）</h3>
       <p class="muted">資料存在這台手機的瀏覽器裡。從主畫面刪除圖示、或清除網站資料，卡片就會不見。請定期把 JSON 存到檔案或雲端。</p>
@@ -1224,14 +1381,18 @@
       case 'review-restart': restartReview(); break;
       case 'speak-en': {
         const c = findItem(el.getAttribute('data-id'));
-        if (c) { unlockAudio(); speak(c.en, 'en-US'); }
+        if (c) { unlockAudio(); speak(chunkSpeechText(c), 'en-US'); }
         break;
       }
       case 'speak-ex': {
         const c = findItem(el.getAttribute('data-id'));
-        if (c) { unlockAudio(); speak(c.exEn || c.en, 'en-US'); }
+        if (c) { unlockAudio(); speak(sentenceSpeechText(c), 'en-US'); }
         break;
       }
+      case 'voice-test':
+        unlockAudio();
+        runVoiceTest();
+        break;
       case 'listen-play': startListen(); break;
       case 'listen-pause': pauseListen(); break;
       case 'listen-next': listenDelta(1); break;
@@ -1320,7 +1481,7 @@
       return;
     }
     if (name === 'speechRate') {
-      state.settings.speechRate = Number(value) || 1;
+      state.settings.speechRate = Number(value) || 0.9;
       save();
       render();
       return;
@@ -1393,6 +1554,7 @@
 
     if ('speechSynthesis' in window) {
       speechSynthesis.addEventListener('voiceschanged', () => {
+        if (ui.voiceDiag) ui.voiceDiag = formatVoiceDiag();
         if (ui.tab === 'listen' || ui.tab === 'settings') render();
       });
       getVoicesSafe();
@@ -1427,6 +1589,10 @@
     isDue,
     dueItems,
     posSpoken,
+    chunkSpeechText,
+    sentenceSpeechText,
+    pickVoice,
+    voiceRank,
     getState: () => state,
     getUI: () => ui,
     save,

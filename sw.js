@@ -1,5 +1,5 @@
 /* 語塊複習 service worker — relative paths so it works on a GitHub Pages sub-path */
-const CACHE = 'srs-pwa-v1';
+const CACHE = 'srs-pwa-v2';
 const ASSETS = [
   './',
   './index.html',
