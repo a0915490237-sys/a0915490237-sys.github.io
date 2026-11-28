@@ -359,6 +359,19 @@ mark.chunk {
 }
 .hint-box strong { color: var(--warn); }
 
+.voice-diag {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .field { margin: 0 0 12px; }
 .field label {
   display: block;
